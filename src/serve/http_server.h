@@ -106,6 +106,7 @@ private:
     GenerationService* service_ = nullptr;
     product::ServeOptions options_;
     std::string public_model_id_;
+    ninfer::ModelMetadata model_metadata_;
     OpenAIResponsesStore openai_responses_store_;
     OperationalLog operational_log_;
     ServiceObservations observations_;
