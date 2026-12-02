@@ -1,0 +1,42 @@
+# syntax=docker/dockerfile:1
+#
+# Qwen3.8-27B serve image for the RTX 5090. It builds on ninfer:local, the
+# base image produced by Dockerfile (see the Docker section of README.md),
+# which must exist first:
+#
+#   docker build --tag ninfer:local -f Dockerfile .
+#
+# The image ships no weights: the entrypoint downloads the official artifact
+# into the /models volume on first use, then serves it with DFlash2
+# speculative decoding. The API key comes from the API_KEY environment
+# variable (unset or empty disables authentication).
+#
+#   docker build --tag ninfer:qwen3.8-27b-light -f Dockerfile.qwen3.8-27b-light .
+#   docker run --rm --gpus '"device=0"' --publish 9931:9931 \
+#     --volume "$PWD/models:/models" --env API_KEY=... ninfer:qwen3.8-27b-light
+
+FROM ninfer:local
+
+# curl for the entrypoint download and the HEALTHCHECK probe; the base image
+# ships only the libcurl library. ca-certificates is already present.
+ARG DEBIAN_FRONTEND=noninteractive
+RUN apt-get update \
+    && apt-get install --yes --no-install-recommends \
+        curl \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY entrypoint-qwen3.8-27b.sh /entrypoint.sh
+RUN chmod +x /entrypoint.sh
+
+WORKDIR /workspace
+EXPOSE 9931
+STOPSIGNAL SIGTERM
+
+# /health skips the API key and returns 200 only while the Engine accepts
+# work; the port starts accepting connections only after the model is loaded
+# and warmed up (and after the first-run download), so allow time for that
+# before judging the probe.
+HEALTHCHECK --interval=30s --timeout=10s --start-period=10m --retries=3 \
+    CMD curl -fsS --max-time 8 http://127.0.0.1:9931/health
+
+ENTRYPOINT ["/entrypoint.sh"]
