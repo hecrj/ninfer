@@ -1,0 +1,52 @@
+# syntax=docker/dockerfile:1
+#
+# Qwen3.8-27B serve image for the RTX 5090. It builds on ninfer:local, the
+# base image produced by Dockerfile (see the Docker section of README.md),
+# which must exist first:
+#
+#   docker build --tag ninfer:local -f Dockerfile .
+#
+# The server starts with DFlash2 speculative decoding and reads the API key
+# from the API_KEY environment variable (unset or empty disables
+# authentication).
+#
+#   docker build --tag ninfer:qwen3.8-27b -f Dockerfile.qwen3.8-27b .
+#   docker run --rm --gpus '"device=0"' --publish 9931:9931 \
+#     --env API_KEY=... ninfer:qwen3.8-27b
+
+FROM ninfer:local
+
+# curl for the weights download and the HEALTHCHECK probe; the base image
+# ships only the libcurl library. ca-certificates is already present.
+ARG DEBIAN_FRONTEND=noninteractive
+RUN apt-get update \
+    && apt-get install --yes --no-install-recommends \
+        curl \
+    && rm -rf /var/lib/apt/lists/*
+
+# Official artifact, 19.03 GiB: https://huggingface.co/neroued/Qwen3.8-27B-NInfer
+RUN mkdir -p /models \
+    && curl -fL --retry 3 --output /models/qwen3_8_27b.ninfer \
+        'https://huggingface.co/neroued/Qwen3.8-27B-NInfer/resolve/main/qwen3_8_27b.ninfer' \
+    && printf '%s  %s\n' \
+        '81f924d440c27261d820c19a9f8d45794c5aee410f8a68bd358133fa8c0375da' \
+        '/models/qwen3_8_27b.ninfer' | sha256sum --check
+
+WORKDIR /workspace
+EXPOSE 9931
+STOPSIGNAL SIGTERM
+
+# /health skips the API key and returns 200 only while the Engine accepts
+# work; the port starts accepting connections only after the model is loaded
+# and warmed up, so allow that load before judging the probe.
+HEALTHCHECK --interval=30s --timeout=10s --start-period=10m --retries=3 \
+    CMD curl -fsS --max-time 8 http://127.0.0.1:9931/health
+
+CMD ["sh", "-c", "exec ninfer-serve /models/qwen3_8_27b.ninfer \
+    --host 0.0.0.0 --port 9931 \
+    --max-context 240000 --context-capacity auto --max-concurrency 2 \
+    --kv-dtype fp8 \
+    --spec dflash2 --draft-tokens 7 --proposal-head optimized \
+    --preserve-thinking \
+    --max-tokens 32768 \
+    --api-key \"$API_KEY\""]
